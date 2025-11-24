@@ -7,7 +7,7 @@ species = {
         'step': 1/8
     },
     'dolphins':{
-        'wavpath': 'data/dclmmpa2011/cut_no_overlap/*.wav',
+        'wavpath': '/media/DOLPHIN1/Bioacoustic fundamental frequency estimation -- Paper/dolphins/cut_no_overlap/*.wav',
         'FS': 192000,
         'nfft':1536, # according to silbido paper, 8ms windows and 125Hz resolution
         'downsample':20,

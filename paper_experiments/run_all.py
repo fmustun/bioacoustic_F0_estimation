@@ -8,10 +8,16 @@ import crepe, pesto, torchcrepe, torch, tensorflow as tf, basic_pitch.inference,
 device, batch_size = ('cuda', 64) if torch.cuda.is_available() else ('cpu', 1)
 
 # LOAD MODELS
-basic_pitch_model = tf.saved_model.load(str(basic_pitch.ICASSP_2022_MODEL_PATH))
+try:
+    basic_pitch_model = tf.saved_model.load(str(basic_pitch.ICASSP_2022_MODEL_PATH))
+except:
+    print("Warning: Could not load basic_pitch model, skipping basic_pitch algorithm")
+    basic_pitch_model = None
 
 tcrepe_model = torchcrepe.Crepe('full').eval().to(device)
-tcrepe_model.load_state_dict(torch.load('/home/paul.best/.local/lib/python3.9/site-packages/torchcrepe/assets/full.pth', map_location='cuda'))
+# tcrepe_model.load_state_dict(torch.load('/home/paul.best/.local/lib/python3.9/site-packages/torchcrepe/assets/full.pth', map_location='cuda'))
+# (uses torchcrepe's built-in model loading):
+tcrepe_model = torchcrepe.Crepe('full').eval().to(device)
 
 cents_mapping = np.linspace(0, 7180, 360) + 1997.3794084376191
 
@@ -71,7 +77,7 @@ for specie in species if args.specie =='all' else args.specie.split(' '):
             sig, fs = librosa.load(fn, sr=FS)
             out = pd.DataFrame({'time':np.arange(nfft/fs/2, (len(sig) - nfft/2)/fs, dt / downsample)})
             mask = ((out.time > annot.Time.min())&(out.time < annot.Time.max()))
-            out.loc[mask, 'annot'] = mir_eval.melody.resample_melody_series(annot.Time, annot.Freq, annot.Freq>0, out[mask].time, verbose=False)[0]
+            out.loc[mask, 'annot'] = mir_eval.melody.resample_melody_series(annot.Time, annot.Freq, annot.Freq>0, out[mask].time)[0]
         else:
             out = pd.read_csv(f'{fn[:-4]}_preds.csv')
             for algo in algos: # drop a column if all values are None
@@ -127,28 +133,34 @@ for specie in species if args.specie =='all' else args.specie.split(' '):
             out['crepe_f0'], out['crepe_conf'] = mir_eval.melody.resample_melody_series(time, f0, confidence, out.time)
             out.crepe_f0 *= downsample
 
-        if not 'basic_f0' in out.columns: # basic_pitch
-            S = basic_pitch.inference.run_inference(fn, basic_pitch_model)['contour']
-            time = np.arange(len(S)) * basic_pitch.constants.FFT_HOP / basic_pitch.constants.AUDIO_SAMPLE_RATE
-            f0 = basic_pitch.constants.FREQ_BINS_CONTOURS[np.argmax(S, axis=1)]
-            confidence = np.max(S, axis=1)
-            out['basic_f0'], out['basic_conf'] = mir_eval.melody.resample_melody_series(time, f0, confidence, out.time)
-            out.basic_f0 *= downsample
+        if not 'basic_f0' in out.columns and basic_pitch_model is not None: # basic_pitch
+            try:
+                S = basic_pitch.inference.run_inference(fn, basic_pitch_model)['contour']
+                time = np.arange(len(S)) * basic_pitch.constants.FFT_HOP / basic_pitch.constants.AUDIO_SAMPLE_RATE
+                f0 = basic_pitch.constants.FREQ_BINS_CONTOURS[np.argmax(S, axis=1)]
+                confidence = np.max(S, axis=1)
+                out['basic_f0'], out['basic_conf'] = mir_eval.melody.resample_melody_series(time, f0, confidence, out.time)
+                out.basic_f0 *= downsample
+            except Exception as e:
+                print(f"Warning: basic_pitch failed for {fn}: {e}")
+                out['basic_f0'], out['basic_conf'] = None, None
 
         if not 'pesto_f0' in out.columns: # pesto out-of-the-box
             try:
                 time, f0, confidence, activation = pesto.predict(torch.tensor(sig).unsqueeze(0), fs, step_size=int(dt*1e3), convert_to_freq=True) # step_size in ms
-                out['pesto_f0'], out['pesto_conf'] = mir_eval.melody.resample_melody_series(time/1000, f0[0], confidence.numpy(), out.time, verbose=False)
+                out['pesto_f0'], out['pesto_conf'] = mir_eval.melody.resample_melody_series(time/1000, f0[0], confidence.numpy(), out.time)
                 out.pesto_f0 *= downsample
-            except:
+            except Exception as e:
+                print(f"Warning: pesto failed for {fn}: {e}")
                 out['pesto_f0'], out['pesto_conf'] = None, None
 
         if not 'pesto_ft_f0' in out.columns and os.path.isfile(f'pesto_ft/{specie}.pth'): # pesto finetuned
             try:
                 time, f0, confidence, activation = pesto.predict(torch.tensor(sig).unsqueeze(0), fs, model_name=f'pesto_ft/{specie}.pth', step_size=int(dt*1e3), convert_to_freq=True) # step_size in ms
-                out['pesto_ft_f0'], out['pesto_ft_conf'] = mir_eval.melody.resample_melody_series(time/1000 + 1e-6, f0[0], confidence.numpy(), out.time, verbose=False)
+                out['pesto_ft_f0'], out['pesto_ft_conf'] = mir_eval.melody.resample_melody_series(time/1000 + 1e-6, f0[0], confidence.numpy(), out.time)
                 out.pesto_ft_f0 *= downsample
-            except Exception as inst:
+            except Exception as e:
+                print(f"Warning: pesto_ft failed for {fn}: {e}")
                 out['pesto_ft_f0'], out['pesto_ft_conf'] = None, None
 
         out.time /= downsample
